@@ -1007,7 +1007,7 @@ dependencies = [
 
 [[package]]
 name = "brand-mark"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "gpui-kit",
 ]
@@ -1309,7 +1309,7 @@ dependencies = [
 
 [[package]]
 name = "client-core"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "client-provider",
@@ -1329,7 +1329,7 @@ dependencies = [
 
 [[package]]
 name = "client-provider"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -6586,7 +6586,7 @@ dependencies = [
 
 [[package]]
 name = "provider-example"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "client-provider",
@@ -6596,7 +6596,7 @@ dependencies = [
 
 [[package]]
 name = "provider-hub"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "client-core",
@@ -6610,7 +6610,7 @@ dependencies = [
 
 [[package]]
 name = "provider-mock"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "client-provider",
@@ -6620,7 +6620,7 @@ dependencies = [
 
 [[package]]
 name = "provider-native"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -6644,7 +6644,7 @@ dependencies = [
 
 [[package]]
 name = "provider-wuapi"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -9477,7 +9477,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "updater"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -11227,7 +11227,7 @@ dependencies = [
 
 [[package]]
 name = "wuapi-inbox"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -11434,7 +11434,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.15.2"
+version = "0.16.0"
 dependencies = [
  "resvg 0.46.0",
  "serde_json",

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.16.0]
+
 * Calls no longer fall behind. What the other side says waits at most a fifth of a second to be played; before, up to a second could pile up between the call and the speakers, and stayed for the rest of the call. The camera's pictures are stamped with when they were taken: each one lost on the way used to put the video further behind on the other side. When the call cannot take the pictures as fast as they come, the ones that could not be decoded are not sent until the next key picture, so the other side skips once instead of showing broken pictures for up to two seconds.
 * Group calls can be answered on this computer, with the sound: the call rings in the group's chat, named after the group, and says who rings. The others are heard and see the camera off: video in a group call is not drawn here yet. Another member answering or declining no longer ends or answers the call here. A group call that WhatsApp only announces to this computer says to answer it on the phone. Placing a group call from here is not available yet.
 * A call made from the phone no longer rings on this computer: WhatsApp tells the linked devices of the account's own calls as offers, and they were shown as calls coming in. Nothing of them rings or shows here now.
