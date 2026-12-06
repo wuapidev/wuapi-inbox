@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+* What is written in a chat and not sent stays with that chat: every conversation has its own draft, the reply under way and the people mentioned included. Opening another chat starts from an empty field, and coming back brings the text back where it was. Before, the text followed from one chat to the next. An edit under way is given up on leaving, as Escape does. Drafts last until the application is closed.
+* The numbers of this computer use whatsapp-rust 0.8.0, its release on crates.io, instead of a commit of its repository.
+
 ## [0.15.2]
 
 * The numbers of this computer speak the WhatsApp of today: whatsapp-rust is moved up to its latest commit, which knows WhatsApp Web 2.3000.1054751086 and brings two months of fixes to sending, receiving, groups and calls. The sessions' store takes one small migration at the first start. Building needs Rust 1.95.

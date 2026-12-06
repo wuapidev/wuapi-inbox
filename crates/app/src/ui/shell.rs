@@ -879,6 +879,8 @@ pub struct Shell {
     /// The people the composer's text mentions, and the list that picks
     /// them.
     pub(super) mentioning: super::mentions::Mentioning,
+    /// What was written in each chat and not sent (`drafts.rs`).
+    pub(super) drafts: super::drafts::Drafts,
     /// The keyboard in the conversation: which message has it.
     pub(super) keys: super::thread_keys::ThreadKeys,
     /// What is being done to messages: a reply or an edit under way, a
@@ -1301,8 +1303,9 @@ impl Shell {
                             match message {
                                 Outgoing::Text { message, typed } => {
                                     let client_id = message.client_id.clone();
+                                    let at = (message.account_id.clone(), message.chat_id.clone());
                                     let queued = engine.send(message).map_err(|e| (e, client_id));
-                                    (queued, Some(typed))
+                                    (queued, Some((at.0, at.1, typed)))
                                 }
                                 Outgoing::Message(message) => {
                                     let client_id = message.client_id.clone();
@@ -1334,6 +1337,7 @@ impl Shell {
             media: Rc::new(MediaShelf::new(engine.clone(), writes.clone())),
             senders: Rc::new(Senders::new(store.clone())),
             mentioning: Default::default(),
+            drafts: Default::default(),
             keys: Default::default(),
             acting,
             palette,
@@ -2094,12 +2098,13 @@ impl Shell {
     pub(super) fn select_account(
         &mut self,
         account: AccountId,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.account.as_ref() == Some(&account) {
             return;
         }
+        self.keep_draft(Some(window), cx);
         self.account = Some(account);
         self.audio.stop_all();
         self.leave_recording();
@@ -2121,6 +2126,7 @@ impl Shell {
 
     /// Back to the start screen: no chat open.
     pub(super) fn close_chat(&mut self, cx: &mut Context<Self>) {
+        self.keep_draft(None, cx);
         self.audio.leave_chat();
         self.leave_recording();
         self.media.leave_chat();
@@ -3284,6 +3290,7 @@ impl Shell {
                             ChatChange::MarkedUnread | ChatChange::Archived(true)
                         )
                     {
+                        self.keep_draft(None, cx);
                         self.audio.leave_chat();
                         self.leave_recording();
                         self.media.leave_chat();
@@ -4045,6 +4052,9 @@ impl Shell {
             }
         });
 
+        // What was written in the chat being left stays with it.
+        let mut window = window;
+        self.keep_draft(window.as_deref_mut(), cx);
         self.thread_search = None;
         self.keys.clear();
         self.acting.leave_chat();
@@ -4100,6 +4110,8 @@ impl Shell {
                 self.reload_messages(cx);
             }
         }
+        // And what was written in this one comes back.
+        self.bring_draft(window.as_deref_mut(), cx);
         self.engine.open_chat(&account, &chat_id);
         self.mark_read(&account, &chat_id);
         if let Some(window) = window {
@@ -4244,12 +4256,12 @@ impl Shell {
     }
 
     /// A message sent from here could not be queued: said, and what was
-    /// typed goes back into the composer unless something else was typed
-    /// since.
+    /// typed goes back to its chat unless something else was written
+    /// there since.
     fn not_queued(
         &mut self,
         client_id: &client_provider::ClientMessageId,
-        typed: Option<String>,
+        typed: Option<(AccountId, ChatId, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -4261,11 +4273,8 @@ impl Shell {
             self.place_rows();
         }
         self.show_problem(i18n::t("common.shell.not_queued").to_owned(), cx);
-        if let Some(typed) = typed {
-            if self.composer.read(cx).value().is_empty() {
-                self.composer
-                    .update(cx, |composer, cx| composer.set_value(typed, window, cx));
-            }
+        if let Some((account, chat, typed)) = typed {
+            self.give_back_typed(account, chat, typed, window, cx);
         }
         cx.notify();
     }
@@ -4276,6 +4285,7 @@ impl Render for Shell {
         let palette = palette(cx);
         let chosen = settings::get(cx);
         self.tend_links(window, cx);
+        self.fill_pending_composer(window, cx);
         self.media
             .set_policy(chosen.media.resolved(self.session.is_direct()));
         // Frames of animations that were let go leave the window too.

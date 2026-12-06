@@ -22,6 +22,7 @@ mod chat_list;
 mod connection;
 mod conversation;
 mod delete_chat;
+mod drafts;
 mod emoji_picker;
 mod event_form;
 mod forward_sheet;
