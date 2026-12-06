@@ -20,7 +20,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use whatsapp_rust::async_channel::{self, Receiver, Sender, TrySendError};
-use whatsapp_rust::voip::VideoFrame;
+use whatsapp_rust::voip::{TimedVideoFrame, VideoFrame, VideoSource};
 use whatsapp_rust::wacore::voip::h264::{
     au_has_idr, nal_unit_type, split_annexb, AnnexBAuSplitter,
 };
@@ -45,6 +45,8 @@ const PREVIEW: (u32, u32) = (320, 180);
 /// How many of the camera's access units may wait before they are
 /// dropped: video that is late is worse than video that is missing.
 const WAITING_UNITS: usize = 4;
+/// The clock of a call's pictures: 90 kHz, as RTP has it.
+const VIDEO_CLOCK: u64 = 90_000;
 /// How many access units may wait to be decoded. One that is dropped
 /// breaks every picture until the next that can be started from, so
 /// there is room for a burst.
@@ -643,7 +645,8 @@ impl Drop for Filming {
 fn film(
     input: &Input,
     preview: Sender<VideoFrame>,
-    units: Sender<Vec<u8>>,
+    units: Sender<TimedVideoFrame>,
+    epoch: Instant,
     wait: bool,
 ) -> Result<Filming, String> {
     let asked = Instant::now();
@@ -670,13 +673,29 @@ fn film(
             let mut cut = Vec::new();
             // Nothing is sent before a picture that can be started from.
             let mut open = false;
+            // A picture that is lost breaks every one after it until the
+            // next that can be started from: once one is dropped, the rest
+            // are too until then, so the other side skips once, cleanly,
+            // instead of drawing broken pictures for seconds. The same for
+            // the own picture.
+            let (mut to_call, mut to_preview) = (KeyGate::default(), KeyGate::default());
+            let mut dropped: u64 = 0;
+            // The encoder gives exactly `VIDEO_FPS` pictures a second of
+            // the camera's time, in bursts as the pipe has them: each is
+            // stamped by its place in that count from when the first came,
+            // dropped ones included, so that what is lost on the way
+            // leaves a gap in time instead of putting the stream behind.
+            let stride = (VIDEO_CLOCK / u64::from(VIDEO_FPS)) as u32;
+            let (mut first_at, mut made): (Option<u32>, u32) = (None, 0);
             'filming: while let Ok(read) = stdout.read(&mut chunk) {
                 if read == 0 {
                     break;
                 }
+                let captured_at = whatsapp_rust::wacore::time::Instant::now();
                 splitter.push(&chunk[..read], &mut cut);
                 for unit in cut.drain(..) {
-                    if !open && !au_has_idr(&unit) {
+                    let starts = au_has_idr(&unit);
+                    if !open && !starts {
                         continue;
                     }
                     if !open {
@@ -684,11 +703,36 @@ fn film(
                         tracing::info!(after = ?asked.elapsed(), "the camera gave its first picture");
                         let _ = ready.send(());
                     }
-                    let _ = preview.try_send(VideoFrame::new(unit.clone()));
-                    // A call that is not taking pictures loses them; one
-                    // that is over ends the filming.
-                    if let Err(TrySendError::Closed(_)) = units.try_send(unit) {
-                        break 'filming;
+                    let first = *first_at.get_or_insert_with(|| rtp_time(epoch.elapsed()));
+                    let stamp = first.wrapping_add(made.wrapping_mul(stride));
+                    made = made.wrapping_add(1);
+                    if to_preview.lets_through(starts)
+                        && preview.try_send(VideoFrame::new(unit.clone())).is_err()
+                    {
+                        to_preview.lost();
+                    }
+                    if !to_call.lets_through(starts) {
+                        dropped += 1;
+                        continue;
+                    }
+                    let frame = TimedVideoFrame::builder()
+                        .data(unit)
+                        .timestamp(stamp)
+                        .captured_at(captured_at)
+                        .build();
+                    match units.try_send(frame) {
+                        Ok(()) => {}
+                        // A call that is not taking pictures loses them,
+                        // until the next that can be started from.
+                        Err(TrySendError::Full(_)) => {
+                            to_call.lost();
+                            dropped += 1;
+                            if dropped.is_power_of_two() {
+                                tracing::info!(dropped, "the call is not taking the camera's pictures as fast as they come: skipping to the next key picture");
+                            }
+                        }
+                        // One that is over ends the filming.
+                        Err(TrySendError::Closed(_)) => break 'filming,
                     }
                 }
             }
@@ -722,6 +766,81 @@ fn film(
     }
 }
 
+// ----- what the library sends ---------------------------------------------
+
+/// Where a stream of access units goes on to: once one is lost, the
+/// others are held back until one that can be started from, since the
+/// ones between could not be decoded without it.
+#[derive(Default)]
+struct KeyGate {
+    skipping: bool,
+}
+
+impl KeyGate {
+    /// Whether this unit goes on. `starts`: it can be started from.
+    fn lets_through(&mut self, starts: bool) -> bool {
+        self.skipping &= !starts;
+        !self.skipping
+    }
+
+    /// The unit that went on could not be taken.
+    fn lost(&mut self) {
+        self.skipping = true;
+    }
+}
+
+/// A time since the call's pictures started, on their 90 kHz clock. It
+/// goes round, as RTP's does.
+fn rtp_time(since: Duration) -> u32 {
+    (since.as_micros() as u64 * VIDEO_CLOCK / 1_000_000) as u32
+}
+
+/// The camera's access units as the library takes them: each stamped with
+/// when it was taken. Without the stamps the library counts one fifteenth
+/// of a second per picture, so every picture lost on the way puts the
+/// stream's clock behind the real one, and the other side, which plays by
+/// that clock, falls further behind with each.
+pub struct CameraUnits {
+    timed: Receiver<TimedVideoFrame>,
+}
+
+impl CameraUnits {
+    /// The camera stopped giving pictures for this channel.
+    pub fn is_closed(&self) -> bool {
+        self.timed.is_closed()
+    }
+
+    #[cfg(test)]
+    fn recv_blocking(&self) -> Result<Vec<u8>, async_channel::RecvError> {
+        self.timed.recv_blocking().map(|frame| frame.data)
+    }
+
+    #[cfg(test)]
+    fn try_recv(&self) -> Result<Vec<u8>, async_channel::TryRecvError> {
+        self.timed.try_recv().map(|frame| frame.data)
+    }
+
+    #[cfg(test)]
+    fn recv_timed(&self) -> Result<TimedVideoFrame, async_channel::RecvError> {
+        self.timed.recv_blocking()
+    }
+}
+
+impl VideoSource for CameraUnits {
+    /// Not used: the stamped ones are.
+    fn frames(&self) -> Receiver<Vec<u8>> {
+        async_channel::bounded(1).1
+    }
+
+    fn timed_frames(&self) -> Option<Receiver<TimedVideoFrame>> {
+        Some(self.timed.clone())
+    }
+
+    fn rtp_timestamp_stride(&self) -> u32 {
+        (VIDEO_CLOCK / u64::from(VIDEO_FPS)) as u32
+    }
+}
+
 // ----- one call's video ----------------------------------------------------
 
 /// The video of one call. Dropping it lets the camera go and ends the
@@ -735,8 +854,11 @@ pub struct VideoLink {
     preview: Sender<VideoFrame>,
     /// The camera while it films, and the channel the library takes its
     /// pictures from.
-    filming: Mutex<Option<(Filming, Sender<Vec<u8>>)>>,
+    filming: Mutex<Option<(Filming, Sender<TimedVideoFrame>)>>,
     stuck: Arc<Mutex<Option<Stuck>>>,
+    /// Where the clock of the call's pictures starts: the same for every
+    /// camera the call films, so that their times follow on.
+    epoch: Instant,
 }
 
 impl VideoLink {
@@ -751,12 +873,18 @@ impl VideoLink {
     /// on, for the library to send: a new one each time. With `wait`, once
     /// the first picture is there, which is how it is known that the
     /// camera works; without, at once.
-    pub fn start_camera(&self, wait: bool) -> Result<Receiver<Vec<u8>>, String> {
-        let (units, camera) = async_channel::bounded::<Vec<u8>>(WAITING_UNITS);
+    pub fn start_camera(&self, wait: bool) -> Result<CameraUnits, String> {
+        let (units, camera) = async_channel::bounded::<TimedVideoFrame>(WAITING_UNITS);
         let input = lock(&self.input).clone();
-        let filming = film(&input, self.preview.clone(), units.clone(), wait)?;
+        let filming = film(
+            &input,
+            self.preview.clone(),
+            units.clone(),
+            self.epoch,
+            wait,
+        )?;
         *lock(&self.filming) = Some((filming, units));
-        Ok(camera)
+        Ok(CameraUnits { timed: camera })
     }
 
     /// The camera it films, or would film when on: `None` is the first
@@ -784,7 +912,13 @@ impl VideoLink {
         // The old camera goes first: a device is filmed by one program at
         // a time.
         drop(old);
-        let new = film(&input, self.preview.clone(), units.clone(), false)?;
+        let new = film(
+            &input,
+            self.preview.clone(),
+            units.clone(),
+            self.epoch,
+            false,
+        )?;
         *filming = Some((new, units));
         Ok(())
     }
@@ -812,11 +946,11 @@ impl Drop for VideoLink {
 /// answered says it has video, so it should have some. A call that is
 /// placed, or one that rings here, does not wait: the camera starts while
 /// it rings, and shows the user themselves before it is answered.
-pub fn open(camera: Option<&str>, wait: bool) -> Result<(VideoLink, Receiver<Vec<u8>>), String> {
+pub fn open(camera: Option<&str>, wait: bool) -> Result<(VideoLink, CameraUnits), String> {
     open_on(Input::Camera(camera.map(str::to_owned)), wait)
 }
 
-fn open_on(input: Input, wait: bool) -> Result<(VideoLink, Receiver<Vec<u8>>), String> {
+fn open_on(input: Input, wait: bool) -> Result<(VideoLink, CameraUnits), String> {
     if !available() {
         return Err("Video calls need ffmpeg, which was not found on this computer.".into());
     }
@@ -850,6 +984,7 @@ fn open_on(input: Input, wait: bool) -> Result<(VideoLink, Receiver<Vec<u8>>), S
         preview,
         filming: Mutex::new(None),
         stuck,
+        epoch: Instant::now(),
     };
     let camera = link.start_camera(wait)?;
     Ok((link, camera))
@@ -890,6 +1025,25 @@ mod tests {
                 ("/dev/video10", "Camera 10"),
             ]
         );
+    }
+
+    #[test]
+    fn after_a_lost_picture_the_rest_wait_for_one_that_can_be_started_from() {
+        let mut gate = KeyGate::default();
+        assert!(gate.lets_through(true));
+        assert!(gate.lets_through(false));
+        gate.lost();
+        assert!(!gate.lets_through(false), "it could not be decoded");
+        assert!(!gate.lets_through(false));
+        assert!(gate.lets_through(true), "a key picture starts again");
+        assert!(gate.lets_through(false));
+    }
+
+    #[test]
+    fn the_clock_of_the_pictures_is_ninety_thousand_a_second() {
+        assert_eq!(rtp_time(Duration::from_secs(1)), 90_000);
+        assert_eq!(rtp_time(Duration::from_millis(66)), 5_940);
+        assert_eq!(rtp_time(Duration::ZERO), 0);
     }
 
     #[test]
@@ -937,6 +1091,14 @@ mod tests {
         let (link, camera) = open_on(Input::Pattern, true).expect("the pattern films");
         let first = camera.recv_blocking().expect("an access unit");
         assert!(au_has_idr(&first), "the first one can be started from");
+        // Each is stamped with when it was taken, on the 90 kHz clock.
+        let (one, two) = (camera.recv_timed().unwrap(), camera.recv_timed().unwrap());
+        assert_eq!(
+            two.timestamp.wrapping_sub(one.timestamp),
+            90_000 / VIDEO_FPS,
+            "a fifteenth of a second apart, however they came"
+        );
+        assert!(one.captured_at.is_some());
 
         // The own picture is decoded from what is sent.
         let own = wait_for(|| link.pictures.local.newest().1).expect("the own picture");

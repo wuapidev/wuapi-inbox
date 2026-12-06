@@ -374,7 +374,7 @@ async fn open_video(wait: bool) -> SessionResult<(Arc<VideoLink>, VideoUnits)> {
 }
 
 /// The camera's encoded pictures, as the library takes them.
-type VideoUnits = whatsapp_rust::async_channel::Receiver<Vec<u8>>;
+type VideoUnits = call_video::CameraUnits;
 
 /// A call that rings here.
 struct RingingCall {
