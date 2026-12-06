@@ -152,6 +152,12 @@ pub enum CallSignal {
         video: bool,
         /// A group call.
         group: bool,
+        /// The group it rings in, when WhatsApp says: the call belongs to
+        /// that chat, not to the chat with who rang.
+        group_chat: Option<Jid>,
+        /// It can be answered here. A group call WhatsApp only announces
+        /// to this device (`offer_notice`) is answered on the phone.
+        answerable: bool,
     },
     /// The call is connected: both sides hear each other.
     Connected,

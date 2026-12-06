@@ -897,17 +897,39 @@ impl Inner {
         // comes from the call service's own address (`<call id>@call`),
         // which is nobody's chat: a signal from there about a call not
         // heard of is left alone.
-        let chat = match calls.get(&call) {
-            Some(held) => held.chat.clone(),
+        // A group call rings in the group's chat when WhatsApp names the
+        // group, and says who rang.
+        let (chat, caller) = match calls.get(&call) {
+            Some(held) => (held.chat.clone(), held.peer.clone()),
             None if peer.server == whatsapp_rust::Server::Call => return,
-            None => self.canonical(me, &peer, None),
+            None => {
+                let caller = self.canonical(me, &peer, None);
+                let chat = match &signal {
+                    CallSignal::Ringing {
+                        group_chat: Some(group),
+                        ..
+                    } => self.canonical(me, group, None),
+                    _ => caller.clone(),
+                };
+                (chat, caller)
+            }
         };
         let video = calls.get(&call).map(|held| held.video);
+        let (mut group, mut answer_elsewhere) = calls
+            .get(&call)
+            .map(|held| (held.group, held.answer_elsewhere))
+            .unwrap_or_default();
         // What the call leaves in the chat when it ends, if this is where
         // it ends.
         let mut ended: Option<crate::provider::HeldCall> = None;
         let state = match &signal {
-            CallSignal::Ringing { video, group } => {
+            CallSignal::Ringing {
+                video,
+                group: is_group,
+                answerable,
+                ..
+            } => {
+                (group, answer_elsewhere) = (*is_group, !*answerable);
                 calls.insert(
                     call.clone(),
                     crate::provider::HeldCall {
@@ -916,11 +938,14 @@ impl Inner {
                         incoming: true,
                         connected_ms: None,
                         chat: chat.clone(),
+                        peer: caller.clone(),
+                        group,
+                        answer_elsewhere,
                     },
                 );
                 CallState::Ringing {
                     incoming: true,
-                    group: *group,
+                    group,
                 }
             }
             CallSignal::Connected => {
@@ -990,9 +1015,11 @@ impl Inner {
         self.emit(ProviderEvent::Call(CallEvent {
             account_id: account.clone(),
             call_id: call,
-            chat_id: ChatId::new(chat.clone()),
-            peer: ContactId::new(chat),
+            chat_id: ChatId::new(chat),
+            peer: ContactId::new(caller),
             video,
+            group,
+            answer_elsewhere,
             state,
             at: Timestamp::from_millis(timestamp_ms),
         }));

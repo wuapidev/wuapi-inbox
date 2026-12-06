@@ -66,12 +66,19 @@ pub struct CallEvent {
     pub account_id: AccountId,
     /// The provider's id of the call.
     pub call_id: String,
-    /// The chat of who it is with.
+    /// The chat of who it is with; a group call's is the group's.
     pub chat_id: ChatId,
-    /// Who it is with.
+    /// Who it is with; in a group call, who rang.
     pub peer: ContactId,
     /// With video.
     pub video: bool,
+    /// A group call. It says so in every state, not only while it rings.
+    #[serde(default)]
+    pub group: bool,
+    /// It rings here and can only be answered on another of the
+    /// account's devices (the phone): it can be dismissed, not answered.
+    #[serde(default)]
+    pub answer_elsewhere: bool,
     /// Where it stands.
     pub state: CallState,
     /// When that happened.

@@ -80,8 +80,15 @@ pub(crate) struct HeldCall {
     pub incoming: bool,
     /// When both sides started hearing each other.
     pub connected_ms: Option<i64>,
-    /// The chat it belongs to, from the first signal of it.
+    /// The chat it belongs to, from the first signal of it: a group
+    /// call's is the group's.
     pub chat: String,
+    /// Who it is with; in a group call, who rang.
+    pub peer: String,
+    /// A group call.
+    pub group: bool,
+    /// It can only be answered on the phone.
+    pub answer_elsewhere: bool,
 }
 
 /// The provider that speaks WhatsApp's own protocol from this machine.
@@ -708,7 +715,7 @@ fn forwardable(stored: &StoredMessage) -> Result<wa::Message, &'static str> {
         Content::Location(_) | Content::Contacts { .. } => {
             let mut passed = mapping::unwrap(&message).clone();
             passed.message_context_info = Default::default();
-            let field = whatsapp_rust::buffa::MessageField::some(context);
+            let field = whatsapp_rust::protobuf::MessageField::some(context);
             if let Some(place) = passed.location_message.as_option_mut() {
                 place.context_info = field;
             } else if let Some(place) = passed.live_location_message.as_option_mut() {
@@ -1075,14 +1082,16 @@ impl Provider for NativeProvider {
                 let session = inner.online(account)?;
                 let id = session.react(&target, emoji).await.map_err(fail)?;
                 let reaction = proto!(wa::Message {
-                    reaction_message: whatsapp_rust::buffa::MessageField::some(proto!(
+                    reaction_message: whatsapp_rust::protobuf::MessageField::some(proto!(
                         wa::message::ReactionMessage {
-                            key: whatsapp_rust::buffa::MessageField::some(proto!(wa::MessageKey {
-                                remote_jid: Some(convert::wire(&target.chat)),
-                                from_me: Some(target.from_me),
-                                id: Some(target.id.clone()),
-                                participant: target.sender.as_ref().map(convert::wire),
-                            })),
+                            key: whatsapp_rust::protobuf::MessageField::some(proto!(
+                                wa::MessageKey {
+                                    remote_jid: Some(convert::wire(&target.chat)),
+                                    from_me: Some(target.from_me),
+                                    id: Some(target.id.clone()),
+                                    participant: target.sender.as_ref().map(convert::wire),
+                                }
+                            )),
                             text: Some(emoji.clone()),
                         }
                     ),),
@@ -2414,6 +2423,9 @@ impl Provider for NativeProvider {
                     incoming: false,
                     connected_ms: None,
                     chat: chat.as_str().to_owned(),
+                    peer: chat.as_str().to_owned(),
+                    group: false,
+                    answer_elsewhere: false,
                 },
             );
         inner.emit(ProviderEvent::Call(CallEvent {
@@ -2422,6 +2434,8 @@ impl Provider for NativeProvider {
             chat_id: chat.clone(),
             peer: ContactId::new(chat.as_str()),
             video,
+            group: false,
+            answer_elsewhere: false,
             state: CallState::Ringing {
                 incoming: false,
                 group: false,
@@ -2499,6 +2513,12 @@ impl Provider for NativeProvider {
 
     fn call_video(&self, account: &AccountId, call: &str) -> Option<client_provider::CallVideo> {
         self.inner.session(account).ok()?.call_video(call)
+    }
+
+    fn set_incoming_calls(&self, on: bool) {
+        crate::call_audio::let_ring(on);
+        // A call that rings now lets its camera go.
+        self.set_call_devices(crate::call_audio::chosen());
     }
 
     fn set_call_devices(&self, devices: client_provider::CallDevices) {

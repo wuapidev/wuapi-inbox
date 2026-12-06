@@ -63,6 +63,8 @@ impl MockProvider {
             chat_id: call.chat.clone(),
             peer: ContactId::new(call.chat.as_str()),
             video: call.video,
+            group: false,
+            answer_elsewhere: false,
             state,
             at: Timestamp::now(),
         })
@@ -219,6 +221,16 @@ impl MockProvider {
     /// The devices the window last chose for calls.
     pub fn call_devices(&self) -> CallDevices {
         self.state().call_devices.clone()
+    }
+
+    /// How many times a call was declined or hung up from the window.
+    pub fn ended_calls(&self) -> usize {
+        self.state().calls_ended
+    }
+
+    /// Whether calls that come in were last said to ring here.
+    pub fn incoming_calls(&self) -> bool {
+        self.state().incoming_calls
     }
 
     /// Somebody is asked into a call: in a call with video they show up

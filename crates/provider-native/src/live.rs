@@ -22,7 +22,7 @@ use client_provider::{
     ParticipantChange, ParticipantOutcome, Party, PresenceState, StoryAudience, StoryPrivacy,
     Subgroup, SystemEvent, SystemKind, Timestamp, UploadProgress,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -139,10 +139,6 @@ fn classify(error: &(dyn std::error::Error + 'static)) -> SessionError {
 
 fn failed<E: std::error::Error + 'static>(error: E) -> SessionError {
     classify(&error)
-}
-
-fn anyhow_failed(error: whatsapp_rust::anyhow::Error) -> SessionError {
-    classify(error.as_ref())
 }
 
 fn invalid(error: impl std::fmt::Display) -> SessionError {
@@ -360,6 +356,9 @@ struct ActiveCall {
     audio: AudioLink,
     /// The camera and the pictures, in a call with video.
     video: Option<Arc<VideoLink>>,
+    /// A group call: the other members' signals are not about this
+    /// device's call, and its end is the library's to say.
+    group: bool,
 }
 
 /// Opens the camera chosen for calls. With `wait` it answers once the
@@ -375,7 +374,7 @@ async fn open_video(wait: bool) -> SessionResult<(Arc<VideoLink>, VideoUnits)> {
 }
 
 /// The camera's encoded pictures, as the library takes them.
-type VideoUnits = whatsapp_rust::async_channel::Receiver<Vec<u8>>;
+type VideoUnits = call_video::CameraUnits;
 
 /// A call that rings here.
 struct RingingCall {
@@ -386,6 +385,20 @@ struct RingingCall {
     preview: Option<(Arc<VideoLink>, VideoUnits)>,
 }
 
+impl RingingCall {
+    /// A group call: WhatsApp names the group, or sends its roster.
+    fn group(&self) -> bool {
+        self.offer.group.is_some()
+            || matches!(
+                &self.offer.action,
+                CallAction::Offer {
+                    group_jid: Some(_),
+                    ..
+                }
+            )
+    }
+}
+
 #[derive(Default)]
 struct Calls {
     ringing: Mutex<HashMap<String, RingingCall>>,
@@ -393,11 +406,37 @@ struct Calls {
     /// time.
     switching: Mutex<()>,
     active: Mutex<HashMap<String, ActiveCall>>,
+    /// Calls the account itself made from another of its devices (the
+    /// phone): WhatsApp tells the linked devices of them as offers, but
+    /// they are not for this one to ring. Nothing said about them is
+    /// passed on, until they are over.
+    elsewhere: Mutex<HashSet<String>>,
+    /// Group calls WhatsApp only announced to this device
+    /// (`offer_notice`): they ring here and are answered on the phone.
+    notices: Mutex<HashSet<String>>,
 }
 
 impl Calls {
     fn ringing(&self) -> std::sync::MutexGuard<'_, HashMap<String, RingingCall>> {
         self.ringing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn notices(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.notices
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Whether a call that rings or is on here is a group call.
+    fn is_group(&self, id: &str) -> bool {
+        self.ringing().get(id).is_some_and(RingingCall::group)
+            || self.active().get(id).is_some_and(|call| call.group)
+    }
+
+    fn elsewhere(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.elsewhere
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -430,6 +469,20 @@ impl Calls {
     /// the sound at once, the camera off the caller's thread, as one takes
     /// a moment to let go.
     fn follow_devices(self: &Arc<Self>) {
+        // Calls that no longer ring here let their camera go, off this
+        // thread, as one takes a moment to let go.
+        if !call_audio::rings_here() {
+            let previews: Vec<_> = self
+                .ringing()
+                .values_mut()
+                .filter_map(|held| held.preview.take())
+                .collect();
+            if !previews.is_empty() {
+                let _ = std::thread::Builder::new()
+                    .name("call-camera".into())
+                    .spawn(move || drop(previews));
+            }
+        }
         let mut links: Vec<Arc<VideoLink>> = Vec::new();
         for call in self.active().values() {
             call.audio.follow_chosen();
@@ -702,8 +755,12 @@ impl Hearing {
                 })
                 .await;
             }
-            Event::IncomingCall(incoming) => self.signalled(incoming),
+            Event::IncomingCall(incoming) => self.signalled(incoming, &identity(&client)),
             Event::MissedCall(missed) => {
+                if self.calls.elsewhere().remove(&missed.call_id) {
+                    return;
+                }
+                self.calls.notices().remove(&missed.call_id);
                 self.calls.ringing().remove(&missed.call_id);
                 self.call(
                     &missed.call_id,
@@ -716,6 +773,10 @@ impl Hearing {
                 );
             }
             Event::CallEndedElsewhere(ended) => {
+                if self.calls.elsewhere().remove(&ended.call_id) {
+                    return;
+                }
+                self.calls.notices().remove(&ended.call_id);
                 self.calls.ringing().remove(&ended.call_id);
                 self.call(
                     &ended.call_id,
@@ -732,8 +793,20 @@ impl Hearing {
     }
 
     /// What WhatsApp signals about a call.
-    fn signalled(&self, incoming: &IncomingCall) {
+    fn signalled(&self, incoming: &IncomingCall, own: &Identity) {
         let at = incoming.timestamp.map(millis);
+        let call_id = incoming.action.call_id();
+        // A call the account made from the phone: nothing of it rings or
+        // shows here. Its end lets its id go.
+        if self.calls.elsewhere().contains(call_id) {
+            if matches!(
+                incoming.action,
+                CallAction::Reject { .. } | CallAction::Terminate { .. }
+            ) {
+                self.calls.elsewhere().remove(call_id);
+            }
+            return;
+        }
         match &incoming.action {
             CallAction::Offer {
                 call_id,
@@ -747,11 +820,33 @@ impl Hearing {
                 if incoming.offline {
                     return;
                 }
-                // An offer heard twice keeps the camera it opened.
+                // Made by the account itself, from another of its devices:
+                // it rings at the other end, not here. (A call made here is
+                // never offered back to this device.)
+                if is_own(call_creator, own) {
+                    if !self.calls.active().contains_key(call_id) {
+                        self.calls.elsewhere().insert(call_id.clone());
+                    }
+                    return;
+                }
+                // The group it rings in: on the offer, or in the roster
+                // that comes with it.
+                let group_chat = group_jid.clone().or_else(|| {
+                    incoming
+                        .group
+                        .as_ref()
+                        .and_then(|roster| roster.group_jid.clone())
+                });
+                let group = group_chat.is_some() || incoming.group.is_some();
+                // An offer heard twice keeps the camera it opened. A group
+                // call is answered with the sound only (see `accept_call`):
+                // no camera for it.
                 let heard = self.calls.ringing().remove(call_id);
                 let preview = match heard {
                     Some(held) => held.preview,
-                    None if *is_video => self.calls.preview_camera(),
+                    None if *is_video && !group && call_audio::rings_here() => {
+                        self.calls.preview_camera()
+                    }
                     None => None,
                 };
                 self.calls.ringing().insert(
@@ -766,21 +861,68 @@ impl Hearing {
                     call_creator,
                     CallSignal::Ringing {
                         video: *is_video,
-                        group: group_jid.is_some(),
+                        group,
+                        group_chat: group_chat.map(|jid| jid.to_non_ad()),
+                        answerable: true,
                     },
                     at,
                 );
             }
+            // A group call WhatsApp only announces to this device: it
+            // rings, and is answered on the phone. Nothing here can join it.
+            CallAction::OfferNotice {
+                call_id,
+                call_creator,
+                is_video,
+                is_group,
+            } => {
+                if incoming.offline {
+                    return;
+                }
+                if is_own(call_creator, own) {
+                    self.calls.elsewhere().insert(call_id.clone());
+                    return;
+                }
+                if !self.calls.notices().insert(call_id.clone()) {
+                    return;
+                }
+                self.call(
+                    call_id,
+                    call_creator,
+                    CallSignal::Ringing {
+                        video: *is_video,
+                        group: *is_group,
+                        group_chat: None,
+                        answerable: false,
+                    },
+                    at,
+                );
+            }
+            // In a group call, another member answering or declining is
+            // not about this device's call: it goes on ringing here, or
+            // goes on.
+            CallAction::Accept { call_id, .. } | CallAction::Reject { call_id, .. }
+                if self.calls.is_group(call_id) => {}
             CallAction::Accept { call_id, .. } => {
                 self.call(call_id, &incoming.from, CallSignal::Connected, at);
             }
+            // A group call that is on here ends when the library says it
+            // has (`watch_call`): its creator leaving does not end it for
+            // the others.
+            CallAction::Terminate { call_id, .. }
+                if self
+                    .calls
+                    .active()
+                    .get(call_id.as_str())
+                    .is_some_and(|call| call.group) => {}
             CallAction::Reject {
                 call_id, reason, ..
             }
             | CallAction::Terminate {
                 call_id, reason, ..
             } => {
-                let rang = self.calls.ringing().remove(call_id).is_some();
+                let rang = self.calls.ringing().remove(call_id).is_some()
+                    | self.calls.notices().remove(call_id);
                 let on = self.calls.active().remove(call_id).is_some();
                 self.call(
                     call_id,
@@ -983,6 +1125,17 @@ impl Hearing {
     }
 }
 
+/// Whether a call's creator is the account itself, by its number or its
+/// hidden-number id, on whichever of its devices.
+fn is_own(creator: &Jid, own: &Identity) -> bool {
+    let creator = creator.to_non_ad();
+    own.pn.as_ref().is_some_and(|pn| pn.to_non_ad() == creator)
+        || own
+            .lid
+            .as_ref()
+            .is_some_and(|lid| lid.to_non_ad() == creator)
+}
+
 fn identity(client: &Client) -> Identity {
     Identity {
         pn: client.pn().map(Jid::into_non_ad),
@@ -1105,7 +1258,7 @@ fn history_messages(chat: &Jid, info: &wa::WebMessageInfo) -> Vec<Incoming> {
             continue;
         };
         let reacted = proto!(wa::Message {
-            reaction_message: whatsapp_rust::buffa::MessageField::some(proto!(
+            reaction_message: whatsapp_rust::protobuf::MessageField::some(proto!(
                 wa::message::ReactionMessage {
                     key: info.key.clone(),
                     text: reaction.text.clone(),
@@ -1387,7 +1540,7 @@ impl Session for LiveSession {
             self.client
                 .mark_as_read(chat, sender, &ids)
                 .await
-                .map_err(anyhow_failed)
+                .map_err(failed)
         })
         .await
     }
@@ -1459,7 +1612,7 @@ impl Session for LiveSession {
                 .client
                 .upload(bytes, media_type(&class), UploadOptions::new())
                 .await
-                .map_err(anyhow_failed)?;
+                .map_err(failed)?;
             Ok(MediaPointer {
                 direct_path: uploaded.direct_path,
                 media_key: uploaded.media_key.to_vec(),
@@ -1487,7 +1640,7 @@ impl Session for LiveSession {
                 )
                 .await
                 .map(|_| ())
-                .map_err(anyhow_failed)
+                .map_err(failed)
         })
         .await
     }
@@ -2337,6 +2490,7 @@ impl Session for LiveSession {
                 handle: handle.clone(),
                 audio,
                 video: link,
+                group: false,
             },
         );
         self.watch_call(id.clone(), peer.clone(), handle);
@@ -2344,15 +2498,25 @@ impl Session for LiveSession {
     }
 
     async fn accept_call(&self, id: &str) -> SessionResult<()> {
-        let RingingCall { offer, preview } = self
-            .hearing
-            .calls
-            .ringing()
-            .remove(id)
-            .ok_or_else(|| SessionError::refused(refusal::NOT_FOUND, "This call is over."))?;
+        let ringing = self.hearing.calls.ringing().remove(id).ok_or_else(|| {
+            // Announced only (`offer_notice`): there is nothing to join.
+            if self.hearing.calls.notices().contains(id) {
+                SessionError::refused(
+                    "answer_on_phone",
+                    "This group call can only be answered on the phone.",
+                )
+            } else {
+                SessionError::refused(refusal::NOT_FOUND, "This call is over.")
+            }
+        })?;
+        let group = ringing.group();
+        let RingingCall { offer, preview } = ringing;
         let incoming = offer;
         let asked = std::time::Instant::now();
-        let with_video = matches!(&incoming.action, CallAction::Offer { is_video: true, .. });
+        // A group call is joined with the sound only: the pictures of
+        // several people are not drawn here. The others see the camera off.
+        let with_video =
+            !group && matches!(&incoming.action, CallAction::Offer { is_video: true, .. });
         // The camera that showed while it rang goes on, unless it gave up:
         // then it is opened again, and waited for.
         let preview = preview.filter(|(_, units)| !units.is_closed());
@@ -2407,6 +2571,7 @@ impl Session for LiveSession {
                 handle: handle.clone(),
                 audio,
                 video: link,
+                group,
             },
         );
         self.hearing.call(id, &peer, CallSignal::Connected, None);
@@ -2581,5 +2746,39 @@ mod tests {
         drop(StopOnDrop(into.stop.clone()));
         assert!(into.write_all(b"more").is_err());
         assert_eq!(into.into_bytes(), b"again");
+    }
+}
+
+#[cfg(test)]
+mod own_calls {
+    use super::{is_own, Identity};
+    use whatsapp_rust::Jid;
+
+    fn me() -> Identity {
+        Identity {
+            pn: Some("5491100000000@s.whatsapp.net".parse().unwrap()),
+            lid: Some("123456789@lid".parse().unwrap()),
+            push_name: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_call_made_from_the_phone_is_the_accounts_own() {
+        let phone: Jid = "5491100000000:0@s.whatsapp.net".parse().unwrap();
+        assert!(is_own(&phone, &me()));
+        let by_lid: Jid = "123456789:3@lid".parse().unwrap();
+        assert!(is_own(&by_lid, &me()));
+    }
+
+    #[test]
+    fn a_call_from_somebody_else_is_not() {
+        let them: Jid = "5491199999999@s.whatsapp.net".parse().unwrap();
+        assert!(!is_own(&them, &me()));
+        let unknown = Identity {
+            pn: None,
+            lid: None,
+            push_name: String::new(),
+        };
+        assert!(!is_own(&them, &unknown));
     }
 }

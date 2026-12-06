@@ -20,6 +20,10 @@ pub const CALL_FRAME: usize = 960;
 /// How many frames may wait on either side before the oldest is dropped:
 /// sound that is late is worse than sound that is missing.
 const WAITING_FRAMES: usize = 8;
+/// How much of what the other side says may wait to be played, in
+/// milliseconds: room for the network's unevenness, and no more. What
+/// waits beyond it is a delay the whole rest of the call would have.
+const PLAYOUT_MS: usize = 200;
 
 /// The devices the user chose for calls. They are the machine's, not a
 /// number's, so every session reads the same ones.
@@ -28,6 +32,20 @@ static CHOSEN: RwLock<CallDevices> = RwLock::new(CallDevices {
     speaker: None,
     camera: None,
 });
+
+/// Calls that come in ring here. Off, they are the phone's: no camera
+/// is opened for one that rings. The machine's choice, like the devices.
+static RINGS_HERE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Lets the calls that come in ring here, or leaves them to the phone.
+pub fn let_ring(on: bool) {
+    RINGS_HERE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether calls that come in ring here.
+pub fn rings_here() -> bool {
+    RINGS_HERE.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Calls use these devices from the next one on.
 pub fn choose(devices: CallDevices) {
@@ -158,7 +176,7 @@ impl Playout {
             channels: channels.max(1),
             resampler: Resampler::new(CALL_RATE, rate),
             waiting: VecDeque::new(),
-            limit: rate as usize / 2,
+            limit: rate as usize * PLAYOUT_MS / 1000,
         }
     }
 
@@ -371,11 +389,11 @@ fn streams(
     let mut playout = Playout::new(config.sample_rate, usize::from(config.channels));
     let mut scratch: Vec<f32> = Vec::new();
     let mut render = move |wanted: usize| -> Vec<f32> {
-        while playout.hungry(wanted) {
-            match from_call.try_recv() {
-                Ok(frame) => playout.push(&frame),
-                Err(_) => break,
-            }
+        // Everything that came is taken now, not only what this turn
+        // plays: what waits on the channel is a delay too, one that would
+        // never be made up, and `Playout` skips what is too late.
+        while let Ok(frame) = from_call.try_recv() {
+            playout.push(&frame);
         }
         scratch.clear();
         scratch.resize(wanted, 0.0);
@@ -526,8 +544,8 @@ mod tests {
         for _ in 0..100 {
             playout.push(&vec![0; CALL_FRAME]);
         }
-        // Half a second waits at most, not six.
-        assert!(!playout.hungry(7_000));
-        assert!(playout.hungry(8_001));
+        // A fifth of a second waits at most, not six.
+        assert!(!playout.hungry(3_000));
+        assert!(playout.hungry(3_201));
     }
 }
