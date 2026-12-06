@@ -22,7 +22,7 @@ use client_provider::{
     ParticipantChange, ParticipantOutcome, Party, PresenceState, StoryAudience, StoryPrivacy,
     Subgroup, SystemEvent, SystemKind, Timestamp, UploadProgress,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -389,11 +389,22 @@ struct Calls {
     /// time.
     switching: Mutex<()>,
     active: Mutex<HashMap<String, ActiveCall>>,
+    /// Calls the account itself made from another of its devices (the
+    /// phone): WhatsApp tells the linked devices of them as offers, but
+    /// they are not for this one to ring. Nothing said about them is
+    /// passed on, until they are over.
+    elsewhere: Mutex<HashSet<String>>,
 }
 
 impl Calls {
     fn ringing(&self) -> std::sync::MutexGuard<'_, HashMap<String, RingingCall>> {
         self.ringing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn elsewhere(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.elsewhere
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -712,8 +723,11 @@ impl Hearing {
                 })
                 .await;
             }
-            Event::IncomingCall(incoming) => self.signalled(incoming),
+            Event::IncomingCall(incoming) => self.signalled(incoming, &identity(&client)),
             Event::MissedCall(missed) => {
+                if self.calls.elsewhere().remove(&missed.call_id) {
+                    return;
+                }
                 self.calls.ringing().remove(&missed.call_id);
                 self.call(
                     &missed.call_id,
@@ -726,6 +740,9 @@ impl Hearing {
                 );
             }
             Event::CallEndedElsewhere(ended) => {
+                if self.calls.elsewhere().remove(&ended.call_id) {
+                    return;
+                }
                 self.calls.ringing().remove(&ended.call_id);
                 self.call(
                     &ended.call_id,
@@ -742,8 +759,20 @@ impl Hearing {
     }
 
     /// What WhatsApp signals about a call.
-    fn signalled(&self, incoming: &IncomingCall) {
+    fn signalled(&self, incoming: &IncomingCall, own: &Identity) {
         let at = incoming.timestamp.map(millis);
+        let call_id = incoming.action.call_id();
+        // A call the account made from the phone: nothing of it rings or
+        // shows here. Its end lets its id go.
+        if self.calls.elsewhere().contains(call_id) {
+            if matches!(
+                incoming.action,
+                CallAction::Reject { .. } | CallAction::Terminate { .. }
+            ) {
+                self.calls.elsewhere().remove(call_id);
+            }
+            return;
+        }
         match &incoming.action {
             CallAction::Offer {
                 call_id,
@@ -755,6 +784,15 @@ impl Hearing {
                 // A call that was offered while this device was away is
                 // over by the time it is heard.
                 if incoming.offline {
+                    return;
+                }
+                // Made by the account itself, from another of its devices:
+                // it rings at the other end, not here. (A call made here is
+                // never offered back to this device.)
+                if is_own(call_creator, own) {
+                    if !self.calls.active().contains_key(call_id) {
+                        self.calls.elsewhere().insert(call_id.clone());
+                    }
                     return;
                 }
                 // An offer heard twice keeps the camera it opened.
@@ -991,6 +1029,17 @@ impl Hearing {
         }
         send(&mut chats, true);
     }
+}
+
+/// Whether a call's creator is the account itself, by its number or its
+/// hidden-number id, on whichever of its devices.
+fn is_own(creator: &Jid, own: &Identity) -> bool {
+    let creator = creator.to_non_ad();
+    own.pn.as_ref().is_some_and(|pn| pn.to_non_ad() == creator)
+        || own
+            .lid
+            .as_ref()
+            .is_some_and(|lid| lid.to_non_ad() == creator)
 }
 
 fn identity(client: &Client) -> Identity {
@@ -2591,5 +2640,39 @@ mod tests {
         drop(StopOnDrop(into.stop.clone()));
         assert!(into.write_all(b"more").is_err());
         assert_eq!(into.into_bytes(), b"again");
+    }
+}
+
+#[cfg(test)]
+mod own_calls {
+    use super::{is_own, Identity};
+    use whatsapp_rust::Jid;
+
+    fn me() -> Identity {
+        Identity {
+            pn: Some("5491100000000@s.whatsapp.net".parse().unwrap()),
+            lid: Some("123456789@lid".parse().unwrap()),
+            push_name: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_call_made_from_the_phone_is_the_accounts_own() {
+        let phone: Jid = "5491100000000:0@s.whatsapp.net".parse().unwrap();
+        assert!(is_own(&phone, &me()));
+        let by_lid: Jid = "123456789:3@lid".parse().unwrap();
+        assert!(is_own(&by_lid, &me()));
+    }
+
+    #[test]
+    fn a_call_from_somebody_else_is_not() {
+        let them: Jid = "5491199999999@s.whatsapp.net".parse().unwrap();
+        assert!(!is_own(&them, &me()));
+        let unknown = Identity {
+            pn: None,
+            lid: None,
+            push_name: String::new(),
+        };
+        assert!(!is_own(&them, &unknown));
     }
 }

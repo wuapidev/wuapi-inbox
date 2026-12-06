@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+* A call made from the phone no longer rings on this computer: WhatsApp tells the linked devices of the account's own calls as offers, and they were shown as calls coming in. Nothing of them rings or shows here now.
+* Calls can be left to the phone: Settings > Audio and video has "Calls ring here", on by default. Off, a call that comes in neither shows nor rings on this computer, and is not declined, so it can still be answered on the phone.
 * What is written in a chat and not sent stays with that chat: every conversation has its own draft, the reply under way and the people mentioned included. Opening another chat starts from an empty field, and coming back brings the text back where it was. Before, the text followed from one chat to the next. An edit under way is given up on leaving, as Escape does. Drafts last until the application is closed.
 * The numbers of this computer use whatsapp-rust 0.8.0, its release on crates.io, instead of a commit of its repository.
 
