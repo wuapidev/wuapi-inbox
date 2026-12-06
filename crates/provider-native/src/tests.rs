@@ -1625,6 +1625,8 @@ async fn a_call_nobody_answered_is_a_line_in_the_chat() {
         signal: CallSignal::Ringing {
             video: false,
             group: false,
+            group_chat: None,
+            answerable: true,
         },
         timestamp_ms: 1_000,
     });
@@ -1729,6 +1731,8 @@ async fn the_end_of_a_group_call_from_the_call_service_stays_in_the_chat_it_rang
         CallSignal::Ringing {
             video: false,
             group: true,
+            group_chat: None,
+            answerable: true,
         },
         1_000,
     );
@@ -1754,6 +1758,88 @@ async fn the_end_of_a_group_call_from_the_call_service_stays_in_the_chat_it_rang
 }
 
 #[tokio::test]
+async fn a_group_call_rings_in_the_groups_chat_and_says_who_rang() {
+    const GROUP: &str = "120363000000000002@g.us";
+    let world = world().await;
+    let mut events = listen(&world).await;
+    let id = "00C0FFEE00000000000000AA";
+    world.hear(Inbound::Call {
+        id: id.into(),
+        peer: jid(ANA),
+        signal: CallSignal::Ringing {
+            video: true,
+            group: true,
+            group_chat: Some(jid(GROUP)),
+            answerable: true,
+        },
+        timestamp_ms: 1_000,
+    });
+    let Some(ProviderEvent::Call(ringing)) = events.next().await else {
+        panic!("the call is announced");
+    };
+    assert_eq!(ringing.chat_id.as_str(), GROUP);
+    assert_eq!(ringing.peer.as_str(), ANA_ID);
+    assert!(ringing.group);
+    assert!(!ringing.answer_elsewhere);
+
+    // It ends from the call service's address, and stays in the group.
+    world.hear(Inbound::Call {
+        id: id.into(),
+        peer: jid(&format!("{id}@call")),
+        signal: CallSignal::Ended {
+            missed: true,
+            reason: None,
+        },
+        timestamp_ms: 2_000,
+    });
+    let ended = loop {
+        match events.next().await {
+            Some(ProviderEvent::Call(call)) => break call,
+            Some(_) => continue,
+            None => panic!("the end is announced"),
+        }
+    };
+    assert_eq!(ended.chat_id.as_str(), GROUP);
+    assert!(ended.group, "it is still a group call once over");
+    let chats = world
+        .provider
+        .list_chats(&world.account, None)
+        .await
+        .unwrap();
+    let ids: Vec<&str> = chats.items.iter().map(|chat| chat.id.as_str()).collect();
+    assert_eq!(ids, [GROUP]);
+}
+
+#[tokio::test]
+async fn a_group_call_only_announced_here_is_answered_on_the_phone() {
+    let world = world().await;
+    let mut events = listen(&world).await;
+    world.hear(Inbound::Call {
+        id: "NOTICE1".into(),
+        peer: jid(ANA),
+        signal: CallSignal::Ringing {
+            video: false,
+            group: true,
+            group_chat: None,
+            answerable: false,
+        },
+        timestamp_ms: 1_000,
+    });
+    let Some(ProviderEvent::Call(ringing)) = events.next().await else {
+        panic!("the call is announced");
+    };
+    assert!(ringing.group);
+    assert!(ringing.answer_elsewhere);
+    assert_eq!(
+        ringing.state,
+        CallState::Ringing {
+            incoming: true,
+            group: true
+        }
+    );
+}
+
+#[tokio::test]
 async fn a_call_that_took_place_is_a_line_in_the_chat_that_says_how_it_went() {
     let world = world().await;
     let hear = |id: &str, signal: CallSignal, at: i64| {
@@ -1767,6 +1853,8 @@ async fn a_call_that_took_place_is_a_line_in_the_chat_that_says_how_it_went() {
     let ringing = || CallSignal::Ringing {
         video: true,
         group: false,
+        group_chat: None,
+        answerable: true,
     };
     let over = || CallSignal::Ended {
         missed: false,
@@ -1811,6 +1899,8 @@ async fn declining_a_call_tells_whatsapp_and_ending_one_that_is_over_is_fine() {
         signal: CallSignal::Ringing {
             video: false,
             group: false,
+            group_chat: None,
+            answerable: true,
         },
         timestamp_ms: 1_000,
     });

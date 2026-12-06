@@ -80,8 +80,15 @@ pub(crate) struct HeldCall {
     pub incoming: bool,
     /// When both sides started hearing each other.
     pub connected_ms: Option<i64>,
-    /// The chat it belongs to, from the first signal of it.
+    /// The chat it belongs to, from the first signal of it: a group
+    /// call's is the group's.
     pub chat: String,
+    /// Who it is with; in a group call, who rang.
+    pub peer: String,
+    /// A group call.
+    pub group: bool,
+    /// It can only be answered on the phone.
+    pub answer_elsewhere: bool,
 }
 
 /// The provider that speaks WhatsApp's own protocol from this machine.
@@ -2416,6 +2423,9 @@ impl Provider for NativeProvider {
                     incoming: false,
                     connected_ms: None,
                     chat: chat.as_str().to_owned(),
+                    peer: chat.as_str().to_owned(),
+                    group: false,
+                    answer_elsewhere: false,
                 },
             );
         inner.emit(ProviderEvent::Call(CallEvent {
@@ -2424,6 +2434,8 @@ impl Provider for NativeProvider {
             chat_id: chat.clone(),
             peer: ContactId::new(chat.as_str()),
             video,
+            group: false,
+            answer_elsewhere: false,
             state: CallState::Ringing {
                 incoming: false,
                 group: false,

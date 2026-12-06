@@ -16,6 +16,8 @@ fn signal(harness: &Harness, cx: &mut TestAppContext, state: CallState, video: b
             peer: ContactId::new(chat.as_str()),
             chat_id: chat,
             video,
+            group: false,
+            answer_elsewhere: false,
             state,
             at: Timestamp::now(),
         }))
@@ -190,6 +192,8 @@ fn a_call_with_video_shows_both_sides_and_the_camera_turns_off(cx: &mut TestAppC
             peer: ContactId::new(chat.as_str()),
             chat_id: chat.clone(),
             video: true,
+            group: false,
+            answer_elsewhere: false,
             state,
             at: Timestamp::now(),
         })
@@ -274,6 +278,8 @@ fn a_video_call_that_comes_in_shows_the_own_camera_before_it_is_answered(cx: &mu
             peer: ContactId::new(chat.as_str()),
             chat_id: chat,
             video: true,
+            group: false,
+            answer_elsewhere: false,
             state: ringing(),
             at: Timestamp::now(),
         }))
@@ -472,6 +478,8 @@ fn somebody_is_added_to_a_call_and_shows_beside_the_others(cx: &mut TestAppConte
             peer: ContactId::new(chat.as_str()),
             chat_id: chat.clone(),
             video: true,
+            group: false,
+            answer_elsewhere: false,
             state,
             at: Timestamp::now(),
         })
@@ -547,6 +555,8 @@ fn signal_call(harness: &Harness, cx: &mut TestAppContext, id: &str, state: Call
             peer: ContactId::new(chat.as_str()),
             chat_id: chat,
             video: false,
+            group: false,
+            answer_elsewhere: false,
             state,
             at: Timestamp::now(),
         }))
@@ -640,5 +650,79 @@ fn calls_left_to_the_phone_stay_there_after_a_restart(cx: &mut TestAppContext) {
     assert!(!harness.mock.incoming_calls());
     signal_call(&harness, cx, "call-1", ringing());
     assert!(harness.engine.calls().is_empty());
+    assert!(!shows(harness.window, "call-card", cx));
+}
+
+/// A group call rings in the open chat (as if it were the group), from
+/// `caller`.
+fn group_call(
+    harness: &Harness,
+    cx: &mut TestAppContext,
+    state: CallState,
+    answer_elsewhere: bool,
+    caller: &str,
+) {
+    let (account, chat) = open_ids(harness, cx);
+    harness
+        .engine
+        .apply_event(ProviderEvent::Call(CallEvent {
+            account_id: account,
+            call_id: "group-call".into(),
+            chat_id: chat,
+            peer: ContactId::new(caller),
+            video: true,
+            group: true,
+            answer_elsewhere,
+            state,
+            at: Timestamp::now(),
+        }))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn card_words(harness: &Harness, cx: &mut TestAppContext) -> String {
+    cx.update(|cx| {
+        let call = harness.engine.calls().first().cloned().expect("a call");
+        harness.shell.read(cx).card_words(&call).to_string()
+    })
+}
+
+#[gpui_kit::test]
+fn a_group_call_says_who_rings_and_is_answered_with_the_sound_only(cx: &mut TestAppContext) {
+    let harness = open_chat_one(cx);
+    let ringing_group = CallState::Ringing {
+        incoming: true,
+        group: true,
+    };
+    group_call(&harness, cx, ringing_group, false, "+15550001111");
+    assert!(card_words(&harness, cx).contains("+15550001111"));
+    // Answerable here even with video, which it is joined without: no
+    // camera to pick.
+    assert!(shows(harness.window, "call-accept", cx));
+    assert!(!shows(harness.window, "call-unanswerable", cx));
+    assert!(shows(harness.window, "call-mic-value", cx));
+    assert!(!shows(harness.window, "call-camera-value", cx));
+
+    click(harness.window, "call-accept", cx);
+    group_call(&harness, cx, CallState::Connected, false, "+15550001111");
+    assert!(shows(harness.window, "call-mute", cx));
+    assert!(
+        !shows(harness.window, "call-camera", cx),
+        "a group call is on with the sound only"
+    );
+}
+
+#[gpui_kit::test]
+fn a_group_call_only_announced_here_is_declined_not_answered(cx: &mut TestAppContext) {
+    let harness = open_chat_one(cx);
+    let ringing_group = CallState::Ringing {
+        incoming: true,
+        group: true,
+    };
+    group_call(&harness, cx, ringing_group, true, "+15550001111");
+    assert!(shows(harness.window, "call-card", cx));
+    assert!(!shows(harness.window, "call-accept", cx));
+    assert!(shows(harness.window, "call-unanswerable", cx));
+    click(harness.window, "call-end", cx);
     assert!(!shows(harness.window, "call-card", cx));
 }

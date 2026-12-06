@@ -1,6 +1,7 @@
 {
   "groups.calls.add_somebody": "Add somebody to the call",
   "groups.calls.answer": "Answer",
+  "groups.calls.answer_on_phone": "This group call can only be answered on the phone.",
   "groups.calls.calling": "Calling…",
   "groups.calls.camera_off": "Turn the camera off",
   "groups.calls.camera_on": "Turn the camera on",
@@ -11,6 +12,7 @@
   "groups.calls.failed": "The call did not go through. {problem}",
   "groups.calls.hang_up": "Hang up",
   "groups.calls.incoming_group": "Incoming group call",
+  "groups.calls.incoming_group_from": "Group call from {name}",
   "groups.calls.incoming_video": "Incoming video call",
   "groups.calls.incoming_voice": "Incoming voice call",
   "groups.calls.mic_off": "Turn the microphone off",

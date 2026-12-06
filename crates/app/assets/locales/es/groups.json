@@ -1,6 +1,7 @@
 {
   "groups.calls.add_somebody": "Añadir a alguien a la llamada",
   "groups.calls.answer": "Contestar",
+  "groups.calls.answer_on_phone": "Esta llamada grupal solo se puede contestar en el teléfono.",
   "groups.calls.calling": "Llamando…",
   "groups.calls.camera_off": "Apagar la cámara",
   "groups.calls.camera_on": "Activar la cámara",
@@ -11,6 +12,7 @@
   "groups.calls.failed": "La llamada no se pudo realizar. {problem}",
   "groups.calls.hang_up": "Colgar",
   "groups.calls.incoming_group": "Llamada grupal entrante",
+  "groups.calls.incoming_group_from": "Llamada grupal de {name}",
   "groups.calls.incoming_video": "Videollamada entrante",
   "groups.calls.incoming_voice": "Llamada entrante",
   "groups.calls.mic_off": "Apagar el micrófono",

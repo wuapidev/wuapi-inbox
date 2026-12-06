@@ -284,6 +284,8 @@ impl Shell {
                     chat_id: open.chat.id.clone(),
                     peer: client_provider::ContactId::new(open.chat.id.as_str()),
                     video: true,
+                    group: false,
+                    answer_elsewhere: false,
                     state: CallState::Ringing {
                         incoming: true,
                         group: false,
@@ -291,6 +293,40 @@ impl Shell {
                     at: Timestamp::now(),
                 },
             ));
+    }
+
+    /// What a card says under the name: how the call stands, how long it
+    /// has been on, and in a group call that rings, who rings.
+    pub(super) fn card_words(&self, call: &LiveCall) -> SharedString {
+        match call_time(call, Timestamp::now()) {
+            Some(time) => format!("{} · {time}", call_words(call)).into(),
+            // The card is named after the group: it says who rings.
+            None if call.waits_for_answer() && call.event.group => match self.caller_name(call) {
+                Some(caller) => {
+                    i18n::tr("groups.calls.incoming_group_from", &[("name", &caller)]).into()
+                }
+                None => call_words(call).into(),
+            },
+            None => call_words(call).into(),
+        }
+    }
+
+    /// The name of who rang, in a group call: the card itself is named
+    /// after the group.
+    fn caller_name(&self, call: &LiveCall) -> Option<String> {
+        let event = &call.event;
+        if event.peer.as_str() == event.chat_id.as_str() {
+            return None;
+        }
+        let name = self
+            .engine
+            .store()
+            .contact(&event.account_id, &event.peer)
+            .ok()
+            .flatten()
+            .map(|contact| contact.display_name())
+            .unwrap_or_else(|| event.peer.to_string());
+        Some(name)
     }
 
     /// A card is pressed: it follows the pointer until it is let go.
@@ -808,9 +844,8 @@ impl Shell {
             self.voice.device.clone(),
             cx,
         );
-        let camera = call
-            .event
-            .video
+        // A group call is joined with the sound only: no camera to pick.
+        let camera = (call.event.video && !call.event.group)
             .then(|| row(Pick::Camera, IconName::Video, self.camera_name(), cx));
         div()
             .debug_selector(|| "call-devices".into())
@@ -909,17 +944,18 @@ impl Shell {
             .capabilities_of(&call.event.account_id)
             .video_calls;
         // A video call cannot be answered where there is no camera
-        // behind it: it is said, and it can still be declined.
-        let answerable = call.waits_for_answer() && (!call.event.video || can_video);
+        // behind it, nor a call WhatsApp only announced here: it is said,
+        // and it can still be declined. A group call is joined with the
+        // sound only, so it needs no camera.
+        let answerable = call.waits_for_answer()
+            && !call.event.answer_elsewhere
+            && (call.event.group || !call.event.video || can_video);
         let on = matches!(
             call.event.state,
             CallState::Connecting | CallState::Connected
         );
         let (muted, camera_off) = (call.muted, call.camera_off);
-        let words: SharedString = match call_time(call, Timestamp::now()) {
-            Some(time) => format!("{} · {time}", call_words(call)).into(),
-            None => call_words(call).into(),
-        };
+        let words = self.card_words(call);
         let (accept_id, end_id, mute_id, camera_id, add_id) =
             (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
         let adding = on
@@ -995,13 +1031,18 @@ impl Shell {
             .when(call.waits_for_answer() && !answerable, |this| {
                 this.child(
                     div()
+                        .debug_selector(|| "call-unanswerable".into())
                         .px_4()
                         .pt_2()
                         .text_center()
                         .text_size(metrics::TEXT_SMALL())
                         .line_height(px(18.))
                         .text_color(palette.text_muted)
-                        .child(i18n::t("groups.calls.video_unanswerable")),
+                        .child(if call.event.answer_elsewhere {
+                            i18n::t("groups.calls.answer_on_phone")
+                        } else {
+                            i18n::t("groups.calls.video_unanswerable")
+                        }),
                 )
             })
             .child(
@@ -1054,7 +1095,8 @@ impl Shell {
                             )),
                         )
                     })
-                    .when(on && call.event.video, |this| {
+                    // A group call is on with the sound only.
+                    .when(on && call.event.video && !call.event.group, |this| {
                         this.child(
                             switch(
                                 "call-camera",
@@ -1105,7 +1147,7 @@ impl Shell {
                             round_button(
                                 "call-accept",
                                 i18n::t("groups.calls.answer"),
-                                if call.event.video {
+                                if call.event.video && !call.event.group {
                                     IconName::Video
                                 } else {
                                     IconName::Phone
@@ -1297,6 +1339,8 @@ mod tests {
                 chat_id: ChatId::new("+1"),
                 peer: ContactId::new("+1"),
                 video,
+                group: false,
+                answer_elsewhere: false,
                 state,
                 at: Timestamp::from_millis(0),
             },

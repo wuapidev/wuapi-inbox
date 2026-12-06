@@ -619,7 +619,7 @@ They are limits of this adapter or of what a linked device is, not of the trait.
 | A vote is opened with the poll's secret, which travels in the poll | The votes of a poll this device never held (from before it was linked, outside the history) are not counted | Counts what it can open |
 | A receipt in a group says one member got or read the message | The ticks of a group message move at the first member, where WhatsApp waits for all | Takes the first |
 | Video in a call needs a camera and an H.264 encoder | A video call cannot be placed or answered | `video_calls` is off: it rings, says to answer on the phone, and can be declined |
-| Group calls, call links and screen sharing are in the library and not wired | A group call rings and cannot be answered here | Shown as a call that rings |
+| A group call is joined here with the sound only; placing one, call links and screen sharing are in the library and not wired | The others are heard, not seen, and see this device's camera off. A group call cannot be started from here. A group call WhatsApp only announces to this device (`offer_notice`) cannot be joined | A group call rings in the group's chat and says who rings; it is answered with the sound only. An announced one rings, says to answer it on the phone, and can be dismissed |
 | A call has no ringtone | An incoming call is seen, not heard | The card in the window's corner |
 | Channels (newsletters) and broadcast lists are not conversations of the model | They are not listed | Skipped |
 | A message deleted "for me" on another device | The model has no "gone" | Shown as a deleted message |

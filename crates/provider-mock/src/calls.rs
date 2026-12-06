@@ -63,6 +63,8 @@ impl MockProvider {
             chat_id: call.chat.clone(),
             peer: ContactId::new(call.chat.as_str()),
             video: call.video,
+            group: false,
+            answer_elsewhere: false,
             state,
             at: Timestamp::now(),
         })
