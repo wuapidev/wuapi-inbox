@@ -21,7 +21,7 @@ use futures::StreamExt as _;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::runtime::Handle;
-use whatsapp_rust::buffa::MessageField;
+use whatsapp_rust::protobuf::MessageField;
 use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::Jid;
 

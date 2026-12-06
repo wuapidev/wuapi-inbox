@@ -10,7 +10,7 @@ use client_provider::{
     MessageId, Story, StoryBody, StoryFont, StoryStyle, SystemEvent, Timestamp,
 };
 use sha2::{Digest, Sha256};
-use whatsapp_rust::buffa::{Message as _, MessageField};
+use whatsapp_rust::protobuf::{Message as _, MessageField};
 use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::Jid;
 
@@ -533,7 +533,7 @@ pub fn poll_secret(message: &wa::Message) -> Option<Vec<u8>> {
 
 /// A text story: words on a colour.
 pub fn story_text(text: &str, style: StoryStyle) -> wa::Message {
-    use whatsapp_rust::buffa::Enumeration as _;
+    use whatsapp_rust::protobuf::Enumeration as _;
     proto!(wa::Message {
         extended_text_message: MessageField::some(proto!(wa::message::ExtendedTextMessage {
             text: Some(text.to_owned()),

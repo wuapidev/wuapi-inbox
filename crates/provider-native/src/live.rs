@@ -141,10 +141,6 @@ fn failed<E: std::error::Error + 'static>(error: E) -> SessionError {
     classify(&error)
 }
 
-fn anyhow_failed(error: whatsapp_rust::anyhow::Error) -> SessionError {
-    classify(error.as_ref())
-}
-
 fn invalid(error: impl std::fmt::Display) -> SessionError {
     SessionError::refused("invalid", error.to_string())
 }
@@ -1105,7 +1101,7 @@ fn history_messages(chat: &Jid, info: &wa::WebMessageInfo) -> Vec<Incoming> {
             continue;
         };
         let reacted = proto!(wa::Message {
-            reaction_message: whatsapp_rust::buffa::MessageField::some(proto!(
+            reaction_message: whatsapp_rust::protobuf::MessageField::some(proto!(
                 wa::message::ReactionMessage {
                     key: info.key.clone(),
                     text: reaction.text.clone(),
@@ -1387,7 +1383,7 @@ impl Session for LiveSession {
             self.client
                 .mark_as_read(chat, sender, &ids)
                 .await
-                .map_err(anyhow_failed)
+                .map_err(failed)
         })
         .await
     }
@@ -1459,7 +1455,7 @@ impl Session for LiveSession {
                 .client
                 .upload(bytes, media_type(&class), UploadOptions::new())
                 .await
-                .map_err(anyhow_failed)?;
+                .map_err(failed)?;
             Ok(MediaPointer {
                 direct_path: uploaded.direct_path,
                 media_key: uploaded.media_key.to_vec(),
@@ -1487,7 +1483,7 @@ impl Session for LiveSession {
                 )
                 .await
                 .map(|_| ())
-                .map_err(anyhow_failed)
+                .map_err(failed)
         })
         .await
     }

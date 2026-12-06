@@ -708,7 +708,7 @@ fn forwardable(stored: &StoredMessage) -> Result<wa::Message, &'static str> {
         Content::Location(_) | Content::Contacts { .. } => {
             let mut passed = mapping::unwrap(&message).clone();
             passed.message_context_info = Default::default();
-            let field = whatsapp_rust::buffa::MessageField::some(context);
+            let field = whatsapp_rust::protobuf::MessageField::some(context);
             if let Some(place) = passed.location_message.as_option_mut() {
                 place.context_info = field;
             } else if let Some(place) = passed.live_location_message.as_option_mut() {
@@ -1075,14 +1075,16 @@ impl Provider for NativeProvider {
                 let session = inner.online(account)?;
                 let id = session.react(&target, emoji).await.map_err(fail)?;
                 let reaction = proto!(wa::Message {
-                    reaction_message: whatsapp_rust::buffa::MessageField::some(proto!(
+                    reaction_message: whatsapp_rust::protobuf::MessageField::some(proto!(
                         wa::message::ReactionMessage {
-                            key: whatsapp_rust::buffa::MessageField::some(proto!(wa::MessageKey {
-                                remote_jid: Some(convert::wire(&target.chat)),
-                                from_me: Some(target.from_me),
-                                id: Some(target.id.clone()),
-                                participant: target.sender.as_ref().map(convert::wire),
-                            })),
+                            key: whatsapp_rust::protobuf::MessageField::some(proto!(
+                                wa::MessageKey {
+                                    remote_jid: Some(convert::wire(&target.chat)),
+                                    from_me: Some(target.from_me),
+                                    id: Some(target.id.clone()),
+                                    participant: target.sender.as_ref().map(convert::wire),
+                                }
+                            )),
                             text: Some(emoji.clone()),
                         }
                     ),),

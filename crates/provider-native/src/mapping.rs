@@ -242,7 +242,7 @@ pub fn edited(original: &wa::Message, replacement: &wa::Message) -> wa::Message 
 }
 
 fn future_proof(
-    field: &whatsapp_rust::buffa::MessageField<wa::message::FutureProofMessage>,
+    field: &whatsapp_rust::protobuf::MessageField<wa::message::FutureProofMessage>,
 ) -> Option<&wa::Message> {
     field
         .as_option()
@@ -917,7 +917,7 @@ fn extras_of(base: &wa::Message, context: Option<&wa::ContextInfo>) -> MessageEx
 #[cfg(test)]
 mod tests {
     use super::*;
-    use whatsapp_rust::buffa::MessageField;
+    use whatsapp_rust::protobuf::MessageField;
 
     #[test]
     fn a_picture_of_an_album_names_it_and_the_album_itself_shows_nothing() {
