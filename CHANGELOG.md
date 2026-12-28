@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+* The numbers of this computer use whatsapp-rust 0.9.0, its latest release on crates.io, with fixes to group sends, identity checks, reconnecting and media downloads.
+
 ## [0.16.0]
 
 * Calls no longer fall behind. What the other side says waits at most a fifth of a second to be played; before, up to a second could pile up between the call and the speakers, and stayed for the rest of the call. The camera's pictures are stamped with when they were taken: each one lost on the way used to put the video further behind on the other side. When the call cannot take the pictures as fast as they come, the ones that could not be decoded are not sent until the next key picture, so the other side skips once instead of showing broken pictures for up to two seconds.
