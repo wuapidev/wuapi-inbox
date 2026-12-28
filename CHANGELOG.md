@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.16.1]
+
 * The numbers of this computer use whatsapp-rust 0.9.0, its latest release on crates.io, with fixes to group sends, identity checks, reconnecting and media downloads.
 
 ## [0.16.0]
