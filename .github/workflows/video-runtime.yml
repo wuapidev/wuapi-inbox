@@ -67,7 +67,21 @@ jobs:
 
       - name: Install the build tools (macOS)
         if: runner.os == 'macOS' && steps.cache.outputs.cache-hit != 'true'
-        run: brew install meson ninja nasm pkgconf
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+        run: |
+          # Homebrew's meson pulls in python@3.15, which has no Intel
+          # bottle and fails to link beside the runner's own Python.
+          # meson and ninja come from pip in a venv; pkgconf is on the
+          # runner already, and only x86 needs nasm.
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --disable-pip-version-check \
+            meson==1.7.0 ninja==1.11.1.4
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+          if [ "$(uname -m)" = "x86_64" ]; then
+            brew install nasm
+          fi
 
       - name: Install the build tools (Windows)
         if: runner.os == 'Windows' && steps.cache.outputs.cache-hit != 'true'
